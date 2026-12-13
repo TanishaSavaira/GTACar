@@ -1,0 +1,3 @@
+# Jangan upload secret
+.env
+*.log
