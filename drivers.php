@@ -1,134 +1,176 @@
-<?php
-require 'config.php';
-require 'includes/functions.php';
+<?php require '../config.php';
+require '../includes/functions.php';
+require_admin();
+verify_csrf();
 
-$page_title = 'Katalog Driver';
+$upload_dir = __DIR__ . '/../uploads/';
+$max_size   = 5 * 1024 * 1024; 
+$allowed    = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
 
-// Mengambil ID mobil dari halaman car.php
-$car_id = $_GET['car_id'] ?? '';
-$car = null;
-
-if ($car_id !== '') {
-    $stmt = $pdo->prepare(
-        "SELECT * FROM mobil WHERE id_mobil = ?"
-    );
-    $stmt->execute([$car_id]);
-    $car = $stmt->fetch();
+function upload_foto_driver(array $file, string $dir, array $allowed, int $max): string
+{
+    if ($file['error'] !== UPLOAD_ERR_OK) {
+        throw new RuntimeException('Upload foto gagal. Coba pilih file lagi.');
+    }
+    if ($file['size'] > $max) {
+        throw new RuntimeException('Ukuran foto maksimal 5 MB.');
+    }
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+    if (!isset($allowed[$mime])) {
+        throw new RuntimeException('Format foto harus JPG, PNG, atau WEBP.');
+    }
+    if (!is_dir($dir) && !mkdir($dir, 0777, true)) {
+        throw new RuntimeException('Folder upload tidak bisa dibuat.');
+    }
+    $name = 'driver_' . bin2hex(random_bytes(8)) . '.' . $allowed[$mime];
+    if (!move_uploaded_file($file['tmp_name'], $dir . $name)) {
+        throw new RuntimeException('Foto gagal disimpan ke folder upload.');
+    }
+    return $name;
 }
 
-// Mengambil data driver dari database
-$stmt = $pdo->query(
-    "SELECT * FROM driver ORDER BY nama_driver ASC"
-);
-$drivers = $stmt->fetchAll();
+$edit  = null;
+$error = '';
 
-require 'includes/header.php';
-?>
+if (isset($_GET['edit'])) {
+    $s = $pdo->prepare("SELECT * FROM driver WHERE id_driver=?");
+    $s->execute([$_GET['edit']]);
+    $edit = $s->fetch();
+}
 
-<h1 class="fw-bold">Katalog Driver</h1>
-<p class="muted mb-4">
-    Pilih driver untuk menemani perjalananmu.
-</p>
+if (isset($_GET['delete'])) {
+    try {
+        $pdo->prepare("DELETE FROM driver WHERE id_driver=?")->execute([$_GET['delete']]);
+        flash('Driver dihapus.');
+    } catch (PDOException $e) {
+        flash('Driver tidak dapat dihapus: ' . $e->getMessage(), 'danger');
+    }
+    redirect('drivers.php');
+}
 
-<?php if ($car): ?>
-    <div class="alert alert-secondary">
-        Mobil yang kamu pilih:
-        <strong><?= e($car['nama_mobil']) ?></strong>
-    </div>
-<?php endif; ?>
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $d        = $_POST;
+    $isEdit   = ($d['mode'] ?? '') === 'edit';
+    $oldPhoto = $d['photo_lama'] ?? '';
+    $photo    = $oldPhoto;
+    $newPhoto = null;
 
-<a href="<?= $car
-    ? 'car.php?id=' . urlencode($car['id_mobil'])
-    : 'cars.php' ?>"
-   class="btn btn-outline-gold mb-4">
-    &larr; Kembali ke Mobil
-</a>
+    try {
+        if (!empty($_FILES['photo']['name'])) {
+            $newPhoto = upload_foto_driver($_FILES['photo'], $upload_dir, $allowed, $max_size);
+            $photo    = $newPhoto;
+        } elseif (!$isEdit) {
+            throw new RuntimeException('Foto driver wajib diunggah.');
+        }
 
-<div class="row g-3 row-cols-1 row-cols-sm-2 row-cols-md-3 row-cols-lg-4 row-cols-xl-5">
+        if ($isEdit) {
+            $s = $pdo->prepare("UPDATE driver SET nama_driver=?,no_hp_driver=?,photo=?,daily_fee=?,status=? WHERE id_driver=?");
+            $s->execute([$d['nama_driver'], $d['no_hp_driver'], $photo, (int)$d['daily_fee'], $d['status'], $d['id_driver']]);
 
-    <?php foreach ($drivers as $d): ?>
+            if ($newPhoto && $oldPhoto && is_file($upload_dir . basename($oldPhoto))) {
+                @unlink($upload_dir . basename($oldPhoto));
+            }
+            flash('Driver diperbarui.');
+        } else {
+            $s = $pdo->prepare("INSERT INTO driver VALUES(?,?,?,?,?,?)");
+            $s->execute([$d['id_driver'], $d['nama_driver'], $d['no_hp_driver'], $photo, (int)$d['daily_fee'], $d['status']]);
+            flash('Driver ditambahkan.');
+        }
+        redirect('drivers.php');
+    } catch (RuntimeException $e) {
+        $error = $e->getMessage();
+        $edit  = $d;
+        $edit['photo'] = $oldPhoto;
+    } catch (PDOException $e) {
+        if ($newPhoto && is_file($upload_dir . $newPhoto)) {
+            @unlink($upload_dir . $newPhoto);
+        }
+        $error = 'Gagal menyimpan driver. Periksa ID dan data.';
+        $edit  = $d;
+        $edit['photo'] = $oldPhoto;
+    }
+}
 
-        <?php
-        $available = $d['status'] === 'available';
-        $photo = basename($d['photo']);
-        ?>
+$rows = $pdo->query("SELECT * FROM driver ORDER BY id_driver")->fetchAll();
+$page_title = 'CRUD Driver';
+require '../includes/header.php'; ?>
 
-        <div class="col">
+<h1 class="admin-title">Manajemen Driver</h1>
+<?php require '_nav.php'; ?>
 
-            <div class="card car-card h-100">
+<div class="card mb-4">
+    <div class="card-header p-3 fw-bold"><?= $edit ? 'Edit driver' : 'Tambah driver' ?></div>
+    <div class="card-body p-4">
+        <?php if ($error): ?><div class="alert alert-danger"><?= e($error) ?></div><?php endif; ?>
 
-                <img
-                    src="uploads/driver/<?= e($photo) ?>"
-                    alt="<?= e($d['nama_driver']) ?>"
-                    style="
-                        width:100%;
-                        height:auto;
-                        aspect-ratio:1 / 1;
-                        object-fit:cover;
-                        object-position:center top;
-                    "
-                    onerror="this.src='https://placehold.co/600x400?text=Driver'">
+        <form method="post" enctype="multipart/form-data" class="row g-3">
+            <?= csrf_field() ?>
+            <input type="hidden" name="mode" value="<?= $edit ? 'edit' : 'create' ?>">
+            <input type="hidden" name="photo_lama" value="<?= e($edit['photo'] ?? '') ?>">
 
-                <div class="card-body">
+            <?php foreach (['id_driver' => 'ID Driver', 'nama_driver' => 'Nama Driver', 'no_hp_driver' => 'Nomor HP', 'daily_fee' => 'Tarif per Hari'] as $n => $label): ?>
+                <div class="col-md-4">
+                    <label class="form-label"><?= e($label) ?></label>
+                    <input class="form-control" name="<?= e($n) ?>" value="<?= e($edit[$n] ?? '') ?>"
+                        <?= $n === 'id_driver' && $edit ? 'readonly' : '' ?> required>
+                </div>
+            <?php endforeach; ?>
 
-                    <div class="d-flex justify-content-between mb-3">
-
-                        <span class="badge <?= $available
-                            ? 'bg-success'
-                            : 'bg-danger' ?>">
-                            <?= $available
-                                ? 'Tersedia'
-                                : 'Tidak Tersedia' ?>
-                        </span>
-
-                    </div>
-
-                    <h4 class="fw-bold">
-                        <?= e($d['nama_driver']) ?>
-                    </h4>
-
-                    <p class="muted mb-3">
-                        <i class="bi bi-telephone"></i>
-                        <?= e($d['no_hp_driver']) ?>
-                    </p>
-
-                    <div class="price fw-bold">
-                        <?= rupiah($d['daily_fee']) ?>
-                        <small class="muted">/ hari</small>
-                    </div>
-
-                    
-                    <?php if ($available): ?>
-
-                        <a href="booking.php?id=<?= urlencode($car_id) ?>&driver_id=<?= urlencode($d['id_driver']) ?>"
-                            class="btn btn-warning w-100 mt-3">
-                                <i class="bi bi-calendar-check"></i>
-                                Booking Driver
-                        </a>
-
-                    <?php else: ?>
-
-                        <button class="btn btn-secondary w-100 mt-3" disabled>
-                            <i class="bi bi-x-circle"></i>
-                            Driver Tidak Tersedia
-                        </button>
-
+            <div class="col-md-4">
+                <label class="form-label">Foto Driver</label>
+                <input class="form-control" type="file" name="photo" accept="image/jpeg,image/png,image/webp"
+                    <?= $edit ? '' : 'required' ?>>
+                <div class="form-text muted">
+                    Format JPG, PNG, WEBP. Maksimal 5 MB.
+                    <?php if (!empty($edit['photo'])): ?>
+                        Foto saat ini: <?= e($edit['photo']) ?>. Kosongkan jika tidak ingin mengganti.
                     <?php endif; ?>
-
-
                 </div>
             </div>
 
-        </div>
+            <div class="col-md-4">
+                <label class="form-label">Status</label>
+                <select class="form-select" name="status">
+                    <option value="available" <?= ($edit['status'] ?? 'available') === 'available' ? 'selected' : '' ?>>available</option>
+                    <option value="unavailable" <?= ($edit['status'] ?? '') === 'unavailable' ? 'selected' : '' ?>>unavailable</option>
+                </select>
+            </div>
 
-    <?php endforeach; ?>
-
+            <div class="col-12">
+                <button class="btn btn-gold"><?= $edit ? 'Simpan perubahan' : 'Tambah driver' ?></button>
+                <?php if ($edit): ?><a href="drivers.php" class="btn btn-outline-gold">Batal</a><?php endif; ?>
+            </div>
+        </form>
+    </div>
 </div>
 
-<?php if (empty($drivers)): ?>
-    <div class="alert alert-info mt-3">
-        Belum ada data driver.
-    </div>
-<?php endif; ?>
-
-<?php require 'includes/footer.php'; ?>
+<div class="table-wrap">
+    <table class="table">
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Nama</th>
+                <th>HP</th>
+                <th>Tarif</th>
+                <th>Status</th>
+                <th>Aksi</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php foreach ($rows as $r): ?>
+                <tr>
+                    <td><?= e($r['id_driver']) ?></td>
+                    <td><?= e($r['nama_driver']) ?></td>
+                    <td><?= e($r['no_hp_driver']) ?></td>
+                    <td><?= rupiah($r['daily_fee']) ?></td>
+                    <td><?= e($r['status']) ?></td>
+                    <td class="text-nowrap">
+                        <a class="btn btn-sm btn-outline-gold" href="?edit=<?= e($r['id_driver']) ?>">Edit</a>
+                        <a class="btn btn-sm btn-outline-danger" onclick="return confirm('Hapus driver?')" href="?delete=<?= e($r['id_driver']) ?>">Hapus</a>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+        </tbody>
+    </table>
+</div>
+<?php require '../includes/footer.php'; ?>
