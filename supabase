@@ -1,5 +1,0 @@
-Options -Indexes
-
-<FilesMatch "\.(sql|env|log|ini|md)$">
-    Require all denied
-</FilesMatch>
